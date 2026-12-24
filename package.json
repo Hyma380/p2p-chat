@@ -1,7 +1,7 @@
 {
   "name": "p2p-registry",
   "version": "1.0.0",
-  "main": "registry.js",
+  "main": "index.js",
   "dependencies": {
     "express": "^4.18.2"
   }
