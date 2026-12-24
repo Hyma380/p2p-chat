@@ -64,11 +64,8 @@
   </div>
 
   <script>
-    // ⚠️ CHANGE THIS to your deployed registry URL
-    // Render/Railway:    'https://your-app.onrender.com'
-    // Own PC (same Wi-Fi): 'http://192.168.x.x:3001'
-    // Testing only:      'http://localhost:3001'
-    const REGISTRY = 'https://p2p-chat-1.onrender.com';
+    // ✅ FIXED: Ye REGISTRY ka URL hai (chat site ka NAHI!)
+    const REGISTRY = 'https://p2p-registry.onrender.com';
 
     const chatBox    = document.getElementById('chat-box');
     const input      = document.getElementById('msg-input');
@@ -161,8 +158,8 @@
     }
     initPeer();
 
-    // Ping registry every 20s + instant refresh when user returns to tab
-    setInterval(refreshOnlineList, 20000);
+    // Ping registry every 10s + instant refresh when user returns to tab
+    setInterval(refreshOnlineList, 10000);
     document.addEventListener('visibilitychange', () => {
       if (!document.hidden) refreshOnlineList();
     });
