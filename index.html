@@ -64,7 +64,6 @@
   </div>
 
   <script>
-    // ✅ FIXED: Ye REGISTRY ka URL hai (chat site ka NAHI!)
     const REGISTRY = 'https://p2p-registry.onrender.com';
 
     const chatBox    = document.getElementById('chat-box');
@@ -73,7 +72,7 @@
     const reconnectB = document.getElementById('reconnect');
     let conn = null, peer = null, myName = null, lastFriend = null;
 
-    // ============ 1. Persistent name ============
+    // ============ 1. Persistent name + unique peer ID ============
     myName = localStorage.getItem('chatName');
     if (!myName) {
       myName = prompt('Choose your chat name (e.g. ali):');
@@ -81,23 +80,24 @@
       localStorage.setItem('chatName', myName);
     }
     myName = myName.toLowerCase().replace(/\s+/g, '-');
-    const myId = 'chat-' + myName;
+    // ✅ Unique peer ID per session — stuck-ID collision khatam
+    const myId = 'chat-' + myName + '-' + Math.random().toString(36).slice(2, 8);
 
     // ============ 2. Message history (persisted) ============
     function saveMessage(text, time, mine) {
-      const key = 'chatHistory_' + myId;
+      const key = 'chatHistory_' + myName;
       const h = JSON.parse(localStorage.getItem(key) || '[]');
       h.push({ text, time, mine });
       localStorage.setItem(key, JSON.stringify(h.slice(-500)));
     }
     function loadHistory() {
-      const saved = JSON.parse(localStorage.getItem('chatHistory_' + myId) || '[]');
+      const saved = JSON.parse(localStorage.getItem('chatHistory_' + myName) || '[]');
       saved.forEach(m => addMessage(m.text, m.time, m.mine));
       if (saved.length) addSystem('📜 Restored ' + saved.length + ' saved messages');
     }
     function clearHistory() {
       if (!confirm('Delete ALL saved messages?')) return;
-      localStorage.removeItem('chatHistory_' + myId);
+      localStorage.removeItem('chatHistory_' + myName);
       chatBox.innerHTML = '';
       addSystem('🗑️ History cleared');
     }
@@ -105,10 +105,11 @@
     // ============ 3. Live online list (registry) ============
     async function refreshOnlineList() {
       try {
+        // ✅ peerId bhi bhejo taaki friends connect kar saken
         await fetch(REGISTRY + '/ping', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ name: myName })
+          body: JSON.stringify({ name: myName, peerId: myId })
         });
         const online = await fetch(REGISTRY + '/online').then(r => r.json());
         renderOnlineList(online);
@@ -127,9 +128,9 @@
       });
     }
 
-    // ============ 4. Peer setup ============
+    // ============ 4. Peer setup (DEBUG ON) ============
     function initPeer() {
-      peer = new Peer(myId);
+      peer = new Peer(myId, { debug: 3 });
 
       peer.on('open', () => {
         statusEl.textContent = '🟢 Online as "' + myName + '"';
@@ -138,9 +139,20 @@
         refreshOnlineList();
       });
 
+      peer.on('disconnected', () => {
+        statusEl.textContent = '⚠️ Peer disconnected — retrying...';
+        statusEl.classList.remove('online');
+        peer.reconnect();
+      });
+
+      peer.on('close', () => {
+        statusEl.textContent = '❌ Peer closed';
+        statusEl.classList.remove('online');
+      });
+
       peer.on('error', (err) => {
+        console.error('PEER ERROR:', err.type, err);
         if (err.type === 'unavailable-id') {
-          // Name stuck from a suspended mobile tab → auto-recover
           statusEl.textContent = '🔄 Recovering session...';
           peer.destroy();
           setTimeout(initPeer, 1500);
@@ -148,6 +160,7 @@
           addSystem('❌ Friend went offline');
         } else {
           statusEl.textContent = '❌ Error: ' + err.type;
+          addSystem('❌ Peer error: ' + err.type + ' — ' + (err.message || ''));
         }
       });
 
@@ -174,7 +187,7 @@
         startHeartbeat();
       });
       conn.on('data', (msg) => {
-        if (msg.type === 'ping') return;   // silent heartbeat — ignore
+        if (msg.type === 'ping') return;   // silent heartbeat
         addMessage(msg.text, msg.time, false);
         saveMessage(msg.text, msg.time, false);
       });
@@ -198,8 +211,8 @@
       if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
     }
 
-    // ============ 6. Actions ============
-    function connectToFriend(name) {
+    // ============ 6. Connect — registry se peer ID fetch ============
+    async function connectToFriend(name) {
       name = (name || document.getElementById('friend-id').value)
                .trim().toLowerCase().replace(/\s+/g, '-');
       if (!name) return alert("Enter a friend's name");
@@ -207,7 +220,14 @@
       lastFriend = name;
       if (conn && conn.open) conn.close();
       addSystem('⏳ Connecting to ' + name + '...');
-      setupConnection(peer.connect('chat-' + name, { reliable: true }));
+      try {
+        const r = await fetch(REGISTRY + '/peerid/' + name);
+        if (!r.ok) throw new Error('offline');
+        const { peerId } = await r.json();
+        setupConnection(peer.connect(peerId, { reliable: true }));
+      } catch (e) {
+        addSystem('❌ ' + name + ' is offline / registry busy');
+      }
     }
 
     function reconnectLast() {
