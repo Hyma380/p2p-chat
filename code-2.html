@@ -1,0 +1,259 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="theme-color" content="#4caf50">
+  <title>🔒 P2P Private Chat</title>
+  <script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { height: 100%; }
+    body {
+      font-family: Arial, sans-serif; max-width: 600px;
+      margin: 0 auto; padding: 10px;
+      display: flex; flex-direction: column; height: 100dvh;
+    }
+    h2 { margin: 6px 0; font-size: 20px; }
+    #status { font-size: 13px; padding: 6px 10px; border-radius: 6px;
+              background: #fff3cd; margin-bottom: 8px; }
+    #status.online { background: #d4edda; }
+    #online-bar { display: flex; gap: 6px; flex-wrap: wrap; margin-bottom: 8px; }
+    #online-bar h4 { width: 100%; margin: 0 0 4px; font-size: 13px; color: #555; }
+    .user { padding: 10px 16px; border-radius: 20px; cursor: pointer;
+            border: 1px solid #4caf50; font-size: 15px; background: #d4edda; }
+    .user.me { background: #fff3cd; border-color: #e0a800; cursor: default; }
+    #connect-bar { display: flex; gap: 8px; margin-bottom: 8px; }
+    #connect-bar input { flex: 1; padding: 12px; font-size: 16px; }
+    #chat-box { flex: 1; overflow-y: auto; border: 1px solid #ccc;
+                padding: 10px; margin-bottom: 8px; min-height: 200px; }
+    .msg { padding: 10px 14px; margin: 6px 0; border-radius: 12px;
+           background: #e3f2fd; max-width: 80%; font-size: 15px;
+           word-wrap: break-word; }
+    .msg.mine { background: #dcf8c6; margin-left: auto; }
+    .msg .time { font-size: 10px; color: #888; display: block; margin-top: 2px; }
+    .system { text-align: center; color: #999; font-size: 12px; margin: 8px 0; }
+    #send-bar { display: flex; gap: 8px; padding-bottom: env(safe-area-inset-bottom); }
+    #send-bar input { flex: 1; padding: 14px; font-size: 16px;
+                      border: 1px solid #ccc; border-radius: 8px; }
+    button { padding: 12px 18px; cursor: pointer; font-size: 15px; border: none;
+             border-radius: 8px; background: #4caf50; color: #fff; }
+    button:active { opacity: 0.8; }
+    button.danger { background: #fee; color: #c00; font-size: 16px; padding: 12px 14px; }
+    #reconnect { display: none; margin: 8px auto; background: #ff9800; }
+  </style>
+</head>
+<body>
+  <h2>🔒 P2P Private Chat</h2>
+
+  <div id="status">⏳ Connecting...</div>
+  <div id="online-bar"></div>
+
+  <div id="connect-bar">
+    <input type="text" id="friend-id" placeholder="Friend's name" autocomplete="off">
+    <button onclick="connectToFriend()">Connect</button>
+  </div>
+
+  <div id="chat-box"></div>
+  <button id="reconnect" onclick="reconnectLast()">🔄 Reconnect</button>
+
+  <div id="send-bar">
+    <input type="text" id="msg-input" placeholder="Type a message..." autocomplete="off">
+    <button onclick="sendMessage()">Send</button>
+    <button class="danger" onclick="clearHistory()" title="Clear history">🗑️</button>
+  </div>
+
+  <script>
+    // ⚠️ CHANGE THIS to your deployed registry URL
+    // Render/Railway:    'https://your-app.onrender.com'
+    // Own PC (same Wi-Fi): 'http://192.168.x.x:3001'
+    // Testing only:      'http://localhost:3001'
+    const REGISTRY = 'https://your-app.onrender.com';
+
+    const chatBox    = document.getElementById('chat-box');
+    const input      = document.getElementById('msg-input');
+    const statusEl   = document.getElementById('status');
+    const reconnectB = document.getElementById('reconnect');
+    let conn = null, peer = null, myName = null, lastFriend = null;
+
+    // ============ 1. Persistent name ============
+    myName = localStorage.getItem('chatName');
+    if (!myName) {
+      myName = prompt('Choose your chat name (e.g. ali):');
+      if (!myName) myName = 'user-' + Math.floor(Math.random() * 9999);
+      localStorage.setItem('chatName', myName);
+    }
+    myName = myName.toLowerCase().replace(/\s+/g, '-');
+    const myId = 'chat-' + myName;
+
+    // ============ 2. Message history (persisted) ============
+    function saveMessage(text, time, mine) {
+      const key = 'chatHistory_' + myId;
+      const h = JSON.parse(localStorage.getItem(key) || '[]');
+      h.push({ text, time, mine });
+      localStorage.setItem(key, JSON.stringify(h.slice(-500)));
+    }
+    function loadHistory() {
+      const saved = JSON.parse(localStorage.getItem('chatHistory_' + myId) || '[]');
+      saved.forEach(m => addMessage(m.text, m.time, m.mine));
+      if (saved.length) addSystem('📜 Restored ' + saved.length + ' saved messages');
+    }
+    function clearHistory() {
+      if (!confirm('Delete ALL saved messages?')) return;
+      localStorage.removeItem('chatHistory_' + myId);
+      chatBox.innerHTML = '';
+      addSystem('🗑️ History cleared');
+    }
+
+    // ============ 3. Live online list (registry) ============
+    async function refreshOnlineList() {
+      try {
+        await fetch(REGISTRY + '/ping', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ name: myName })
+        });
+        const online = await fetch(REGISTRY + '/online').then(r => r.json());
+        renderOnlineList(online);
+      } catch (e) { /* registry unreachable — retry next cycle */ }
+    }
+
+    function renderOnlineList(online) {
+      const bar = document.getElementById('online-bar');
+      bar.innerHTML = '<h4>👥 Online now (' + online.length + '):</h4>';
+      online.forEach(name => {
+        const b = document.createElement('button');
+        b.className = 'user' + (name === myName ? ' me' : '');
+        b.textContent = (name === myName ? '🟡 ' : '🟢 ') + name;
+        if (name !== myName) b.onclick = () => connectToFriend(name);
+        bar.appendChild(b);
+      });
+    }
+
+    // ============ 4. Peer setup ============
+    function initPeer() {
+      peer = new Peer(myId);
+
+      peer.on('open', () => {
+        statusEl.textContent = '🟢 Online as "' + myName + '"';
+        statusEl.classList.add('online');
+        if (!chatBox.dataset.loaded) { loadHistory(); chatBox.dataset.loaded = '1'; }
+        refreshOnlineList();
+      });
+
+      peer.on('error', (err) => {
+        if (err.type === 'unavailable-id') {
+          // Name stuck from a suspended mobile tab → auto-recover
+          statusEl.textContent = '🔄 Recovering session...';
+          peer.destroy();
+          setTimeout(initPeer, 1500);
+        } else if (err.type === 'peer-unavailable') {
+          addSystem('❌ Friend went offline');
+        } else {
+          statusEl.textContent = '❌ Error: ' + err.type;
+        }
+      });
+
+      peer.on('connection', (incoming) => {
+        if (conn && conn.open) { incoming.close(); return; }
+        setupConnection(incoming);
+      });
+    }
+    initPeer();
+
+    // Ping registry every 20s + instant refresh when user returns to tab
+    setInterval(refreshOnlineList, 20000);
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden) refreshOnlineList();
+    });
+
+    function setupConnection(c) {
+      if (conn && conn.open) return;
+      conn = c;
+      conn.on('open', () => {
+        addSystem('✅ Connected!');
+        reconnectB.style.display = 'none';
+        input.focus();
+        startHeartbeat();
+      });
+      conn.on('data', (msg) => {
+        if (msg.type === 'ping') return;   // silent heartbeat — ignore
+        addMessage(msg.text, msg.time, false);
+        saveMessage(msg.text, msg.time, false);
+      });
+      conn.on('close', () => {
+        addSystem('🔌 Friend disconnected.');
+        conn = null;
+        stopHeartbeat();
+        if (lastFriend) reconnectB.style.display = 'block';
+      });
+    }
+
+    // ============ 5. Heartbeat — prevents idle disconnects ============
+    let heartbeat = null;
+    function startHeartbeat() {
+      stopHeartbeat();
+      heartbeat = setInterval(() => {
+        if (conn && conn.open) conn.send({ type: 'ping' });
+      }, 15000);
+    }
+    function stopHeartbeat() {
+      if (heartbeat) { clearInterval(heartbeat); heartbeat = null; }
+    }
+
+    // ============ 6. Actions ============
+    function connectToFriend(name) {
+      name = (name || document.getElementById('friend-id').value)
+               .trim().toLowerCase().replace(/\s+/g, '-');
+      if (!name) return alert("Enter a friend's name");
+      if (name === myName) return alert("That's your own name!");
+      lastFriend = name;
+      if (conn && conn.open) conn.close();
+      addSystem('⏳ Connecting to ' + name + '...');
+      setupConnection(peer.connect('chat-' + name, { reliable: true }));
+    }
+
+    function reconnectLast() {
+      if (lastFriend) connectToFriend(lastFriend);
+    }
+
+    function sendMessage() {
+      const text = input.value.trim();
+      if (!text) return;
+      if (!conn || !conn.open) {
+        if (lastFriend) reconnectB.style.display = 'block';
+        return alert('Not connected! Tap a 🟢 name or 🔄 Reconnect.');
+      }
+      const time = Date.now();
+      conn.send({ text, time });
+      addMessage(text, time, true);
+      saveMessage(text, time, true);
+      input.value = '';
+    }
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') sendMessage();
+    });
+
+    // ============ 7. UI helpers ============
+    function addMessage(text, time, mine) {
+      const div = document.createElement('div');
+      div.className = 'msg' + (mine ? ' mine' : '');
+      div.textContent = text;
+      const t = document.createElement('span');
+      t.className = 'time';
+      t.textContent = new Date(time).toLocaleTimeString();
+      div.appendChild(t);
+      chatBox.appendChild(div);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+    function addSystem(text) {
+      const div = document.createElement('div');
+      div.className = 'system';
+      div.textContent = text;
+      chatBox.appendChild(div);
+      chatBox.scrollTop = chatBox.scrollHeight;
+    }
+  </script>
+</body>
+</html>
